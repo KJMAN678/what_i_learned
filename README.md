@@ -41,6 +41,8 @@ tags: [aws]      # 可
 | ビルド（検証込み、`site/` に出力） | `./scripts/build.sh` |
 | リンク展開用メタ情報の検査のみ（`./scripts/build.sh` の後） | `uv run python -m wil.preview --check` |
 
+(WIP) 実装の解説は `docs/implementation.html`。ビルド時に `site/` へコピーされ、https://kjman678.github.io/what_i_learned/implementation.html で公開される。
+
 公開は `main` に push するだけ。GitHub Actions がテスト・ビルドのあと GitHub Pages にデプロイする。途中で失敗した場合、公開内容は前回のまま。
 
 ## リンク展開（プレビュー）の確認
