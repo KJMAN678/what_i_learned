@@ -2,6 +2,7 @@
 
 import html
 import re
+import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -11,6 +12,9 @@ from wil.records import FENCE, HEADING, Record
 
 DESCRIPTION_MAX = 120
 SITE_URL = "https://kjman678.github.io/what_i_learned/"
+# 共有用画像の上限（未満であること）と寸法（3.6、3.7）。MB の解釈が割れても通るよう 10 進で取る
+IMAGE_MAX_BYTES = 8_000_000
+IMAGE_SIZE = (1200, 630)
 # リンク展開に必要なタグ（1.1）
 REQUIRED_TAGS = (
     "og:title",
@@ -143,7 +147,31 @@ class _Head(HTMLParser):
             self.title += data
 
 
-def _check_page(path: Path, expected: str | None) -> list[PreviewError]:
+def _check_image(site_dir: Path, url: str) -> list[str]:
+    """og:image が指す site_dir 内の PNG を検査し、問題の理由を返す（3.6、3.7、5.1）。"""
+    rel = url.removeprefix(SITE_URL)
+    image = site_dir / rel
+    if not image.is_file():
+        return [f"og:image の画像がありません: {rel}"]
+    try:
+        size = image.stat().st_size
+        with image.open("rb") as f:
+            head = f.read(24)  # シグネチャ 8 + IHDR の長さ・種別 8 + 幅・高さ 8
+    except OSError as e:
+        return [f"og:image の画像を読み取れません: {rel}（{e.strerror}）"]
+    problems = []
+    if size >= IMAGE_MAX_BYTES:
+        problems.append(f"og:image の画像が 8MB 以上です: {rel}（{size} バイト）")
+    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        problems.append(f"og:image の画像が PNG ではありません: {rel}")
+    elif (wh := struct.unpack(">II", head[16:24])) != IMAGE_SIZE:
+        problems.append(
+            f"og:image の画像が 1200×630 ではありません: {rel}（{wh[0]}×{wh[1]}）"
+        )
+    return problems
+
+
+def _check_page(site_dir: Path, path: Path, expected: str | None) -> list[PreviewError]:
     """1 ページ分の検査。expected はログページの期待する説明文（ログ以外は None）。"""
     parser = _Head()
     parser.feed(path.read_text(encoding="utf-8"))
@@ -159,6 +187,10 @@ def _check_page(path: Path, expected: str | None) -> list[PreviewError]:
             errors.append(
                 PreviewError(path, f"{name} が {SITE_URL} で始まりません: {value}")
             )
+    # 欠落・相対 URL は上で報告済みなので、公開 URL の画像だけを検査する
+    image = meta.get("og:image", "").strip()
+    if image.startswith(SITE_URL):
+        errors += [PreviewError(path, r) for r in _check_image(site_dir, image)]
     site_name, og_title = meta.get("og:site_name", ""), meta.get("og:title", "")
     if site_name.strip() and og_title.strip():
         suffix = f" - {site_name}"
@@ -201,7 +233,7 @@ def check_site(
     }
     for path in sorted(site_dir.rglob("index.html")):
         try:
-            errors += _check_page(path, expected.pop(path, None))
+            errors += _check_page(site_dir, path, expected.pop(path, None))
         except (OSError, UnicodeDecodeError) as e:
             errors.append(PreviewError(path, f"ページを読み取れません（{e}）"))
     errors += [PreviewError(path, "ログのページがありません") for path in expected]

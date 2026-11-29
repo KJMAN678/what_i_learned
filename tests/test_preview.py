@@ -1,5 +1,6 @@
 import dataclasses
 import html
+import struct
 from datetime import date
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import pytest
 from wil.preview import (
     DESCRIPTION_MAX,
     FORMAT_RESIDUE,
+    IMAGE_MAX_BYTES,
     PreviewError,
     check_site,
     describe,
@@ -254,8 +256,24 @@ def full_page(path: str, og_title: str, description: str, **overrides: str) -> s
     )
 
 
+def write_png(path: Path, width: int = 1200, height: int = 630) -> Path:
+    """シグネチャと IHDR の先頭だけを持つ PNG（検査が読むのはここまで）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + struct.pack(">I4sII", 13, b"IHDR", width, height)
+        + b"\x08\x06\x00\x00\x00"
+    )
+    return path
+
+
+LOG_IMAGE = "assets/images/social/logs/2026-11-23.png"
+
+
 def build_site(tmp_path: Path, top: dict | None = None, log: dict | None = None):
     record = on(23, "本文です\n")
+    write_png(tmp_path / "assets/images/social/index.png")
+    write_png(tmp_path / LOG_IMAGE)
     (tmp_path / "index.html").write_text(
         full_page("", NAME, COMMON, **(top or {})), encoding="utf-8"
     )
@@ -378,3 +396,57 @@ def test_check_reports_all_problems_of_all_pages(tmp_path):
     assert [p for p, _ in got] == ["index.html"] * 2 + [
         "logs/2026-11-23/index.html"
     ] * 3
+
+
+def test_check_reports_missing_image(tmp_path):
+    record = build_site(tmp_path)
+    (tmp_path / LOG_IMAGE).unlink()
+    [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert path == "logs/2026-11-23/index.html"
+    assert "画像がありません" in reason
+    assert LOG_IMAGE in reason
+
+
+def test_check_reports_image_url_pointing_to_directory(tmp_path):
+    record = build_site(tmp_path, top={"og:image": SITE + "assets/"})
+    [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert path == "index.html"
+    assert "画像がありません" in reason
+
+
+def sparse(path: Path, size: int) -> None:
+    """ディスクを使わずにファイルサイズだけを広げる（先頭の PNG ヘッダは残る）。"""
+    with path.open("r+b") as f:
+        f.truncate(size)
+
+
+def test_check_reports_image_of_max_bytes_or_more(tmp_path):
+    record = build_site(tmp_path)
+    sparse(tmp_path / LOG_IMAGE, IMAGE_MAX_BYTES)
+    [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert path == "logs/2026-11-23/index.html"
+    assert "8MB" in reason
+
+
+def test_check_allows_image_just_under_max_bytes(tmp_path):
+    record = build_site(tmp_path)
+    sparse(tmp_path / LOG_IMAGE, IMAGE_MAX_BYTES - 1)
+    assert check_site(tmp_path, [record], COMMON) == []
+
+
+@pytest.mark.parametrize("size", [(1200, 600), (630, 1200), (2400, 1260)])
+def test_check_reports_wrong_image_size(tmp_path, size):
+    record = build_site(tmp_path)
+    write_png(tmp_path / LOG_IMAGE, *size)
+    [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert path == "logs/2026-11-23/index.html"
+    assert f"{size[0]}×{size[1]}" in reason
+
+
+@pytest.mark.parametrize("data", [b"", b"GIF89a" + bytes(18), b"\x89PNG\r\n\x1a\n"])
+def test_check_reports_non_png_image(tmp_path, data):
+    record = build_site(tmp_path)
+    (tmp_path / LOG_IMAGE).write_bytes(data)
+    [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert path == "logs/2026-11-23/index.html"
+    assert "PNG" in reason
