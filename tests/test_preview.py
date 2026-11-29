@@ -1,9 +1,16 @@
+import dataclasses
 from datetime import date
 from pathlib import Path
 
 import pytest
 
-from wil.preview import DESCRIPTION_MAX, FORMAT_RESIDUE, describe
+from wil.preview import (
+    DESCRIPTION_MAX,
+    FORMAT_RESIDUE,
+    PreviewError,
+    describe,
+    patch_site,
+)
 from wil.records import Record
 
 
@@ -131,3 +138,81 @@ def test_no_space_before_ellipsis():
 def test_removes_rules_task_lists_quoted_lists_and_indented_headings():
     body = "---\n- [ ] 未完\n- [x] 完了\n> - 引用内\n  ## 字下げ見出し\n"
     assert describe(make(body)) == "未完 完了 引用内 字下げ見出し"
+
+
+# 実出力（1.2 で控えた書式）に合わせた最小のログページ
+def page(description: str) -> str:
+    return (
+        "<html><head>\n"
+        f'<meta property="og:description" content="{description}" />\n'
+        f'<meta property="twitter:description" content="{description}" />\n'
+        "</head></html>\n"
+    )
+
+
+def write_page(site: Path, record: Record, html: str) -> Path:
+    path = site / record.url_path / "index.html"
+    path.parent.mkdir(parents=True)
+    path.write_text(html, encoding="utf-8")
+    return path
+
+
+def on(day: int, body: str, summary: str | None = None) -> Record:
+    return dataclasses.replace(
+        make(body, summary),
+        date=date(2026, 11, day),
+        url_path=f"logs/2026-11-{day:02d}/",
+    )
+
+
+@pytest.mark.parametrize("summary", [None, "", "   "])
+def test_patch_replaces_both_tags_with_escaped_description(tmp_path, summary):
+    record = on(23, 'A & B "C" 本文\n', summary)
+    path = write_page(tmp_path, record, page("最初の段落"))
+    assert patch_site(tmp_path, [record], "共通の説明文") == []
+    assert path.read_text(encoding="utf-8") == page("A &amp; B &quot;C&quot; 本文")
+
+
+def test_patch_keeps_log_with_summary_unchanged(tmp_path):
+    record = on(23, "本文\n", "技術書を読んだ")
+    path = write_page(tmp_path, record, page("技術書を読んだ"))
+    assert patch_site(tmp_path, [record], "共通の説明文") == []
+    assert path.read_text(encoding="utf-8") == page("技術書を読んだ")
+
+
+def test_patch_keeps_log_without_usable_body(tmp_path):
+    record = on(23, "```\ncode\n```\n")
+    path = write_page(tmp_path, record, page("共通の説明文"))
+    assert patch_site(tmp_path, [record], "共通の説明文") == []
+    assert path.read_text(encoding="utf-8") == page("共通の説明文")
+
+
+def test_patch_is_idempotent(tmp_path):
+    record = on(23, REAL_LIKE)
+    path = write_page(tmp_path, record, page("最初の段落"))
+    patch_site(tmp_path, [record], "共通の説明文")
+    first = path.read_text(encoding="utf-8")
+    assert patch_site(tmp_path, [record], "共通の説明文") == []
+    assert path.read_text(encoding="utf-8") == first
+    assert first == page(describe(record))
+
+
+def test_patch_reports_missing_tags_and_pages(tmp_path):
+    no_twitter, no_og, no_page, ok = (on(d, "本文\n") for d in (23, 24, 25, 26))
+    og_only = '<meta property="og:description" content="x" />\n'
+    twitter_only = '<meta property="twitter:description" content="x" />\n'
+    p1 = write_page(tmp_path, no_twitter, og_only)
+    p2 = write_page(tmp_path, no_og, twitter_only)
+    p4 = write_page(tmp_path, ok, page("x"))
+    errors = patch_site(tmp_path, [no_twitter, no_og, no_page, ok], "共通の説明文")
+    assert all(isinstance(e, PreviewError) for e in errors)
+    assert [e.path for e in errors] == [
+        p1,
+        p2,
+        tmp_path / no_page.url_path / "index.html",
+    ]
+    assert "twitter:description" in errors[0].reason
+    assert "og:description" in errors[1].reason
+    # 欠けたページは途中まで書き換えない。そろったページは他に問題があっても差し替える
+    assert p1.read_text(encoding="utf-8") == og_only
+    assert p4.read_text(encoding="utf-8") == page("本文")

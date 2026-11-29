@@ -1,6 +1,10 @@
 """リンク展開用メタ情報の後処理と検査。"""
 
+import html
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
 
 from wil.records import FENCE, HEADING, Record
 
@@ -21,6 +25,17 @@ _LINK = re.compile(r"!?\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\([^)]*\)")
 _TAG = re.compile(r"<!--.*?-->|</?[A-Za-z][^>]*>")  # 行は空白で連結済み
 _INLINE_MARKS = re.compile(r"\*\*|__|~~|[*`]")
 _TAG_START = re.compile(r"<(?=[A-Za-z/])")
+# 差し込み先。social プラグインの実出力の書式（1.2）に合わせる
+_DESCRIPTION_TAGS = {
+    name: re.compile(rf'(<meta property="{name}" content=")[^"]*(" />)')
+    for name in ("og:description", "twitter:description")
+}
+
+
+@dataclass(frozen=True)
+class PreviewError:
+    path: Path
+    reason: str
 
 
 def describe(record: Record) -> str | None:
@@ -56,3 +71,32 @@ def describe(record: Record) -> str | None:
     if len(text) > DESCRIPTION_MAX:
         return text[:DESCRIPTION_MAX].rstrip() + "…"
     return text
+
+
+def patch_site(
+    site_dir: Path, records: Sequence[Record], site_description: str
+) -> list[PreviewError]:
+    """summary の無いログの og:description / twitter:description を describe の結果に差し替える。"""
+    errors: list[PreviewError] = []
+    for record in records:
+        if record.summary and record.summary.strip():
+            continue  # レイアウトが summary を出力済み
+        description = describe(record)
+        if description is None:
+            continue  # site_description のまま（check_site が確認する）
+        path = site_dir / record.url_path / "index.html"
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as e:
+            errors.append(PreviewError(path, f"ページを読み取れません（{e.strerror}）"))
+            continue
+        value = html.escape(description, quote=True)
+        missing = False
+        for name, tag in _DESCRIPTION_TAGS.items():
+            text, count = tag.subn(lambda m, v=value: m[1] + v + m[2], text)
+            if not count:
+                errors.append(PreviewError(path, f"{name} のタグが見つかりません"))
+                missing = True
+        if not missing:
+            path.write_text(text, encoding="utf-8")
+    return errors
