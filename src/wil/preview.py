@@ -1,14 +1,24 @@
 """リンク展開用メタ情報の後処理と検査。"""
 
+import argparse
 import html
 import re
 import struct
+import sys
+import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 
-from wil.records import FENCE, HEADING, Record
+from wil.records import (
+    CONTENT_DIR,
+    FENCE,
+    HEADING,
+    Record,
+    RecordsInvalid,
+    load_records,
+)
 
 DESCRIPTION_MAX = 120
 SITE_URL = "https://kjman678.github.io/what_i_learned/"
@@ -171,7 +181,9 @@ def _check_image(site_dir: Path, url: str) -> list[str]:
     return problems
 
 
-def _check_page(site_dir: Path, path: Path, expected: str | None) -> list[PreviewError]:
+def _check_page(
+    site_dir: Path, path: Path, expected: str | None, site_name: str | None
+) -> list[PreviewError]:
     """1 ページ分の検査。expected はログページの期待する説明文（ログ以外は None）。"""
     parser = _Head()
     parser.feed(path.read_text(encoding="utf-8"))
@@ -191,9 +203,16 @@ def _check_page(site_dir: Path, path: Path, expected: str | None) -> list[Previe
     image = meta.get("og:image", "").strip()
     if image.startswith(SITE_URL):
         errors += [PreviewError(path, r) for r in _check_image(site_dir, image)]
-    site_name, og_title = meta.get("og:site_name", ""), meta.get("og:title", "")
-    if site_name.strip() and og_title.strip():
-        suffix = f" - {site_name}"
+    page_name = meta.get("og:site_name", "")
+    if site_name is not None and page_name.strip() and page_name != site_name:
+        errors.append(
+            PreviewError(
+                path, f"og:site_name が設定と一致しません: {page_name} / {site_name}"
+            )
+        )
+    og_title = meta.get("og:title", "")
+    if page_name.strip() and og_title.strip():
+        suffix = f" - {page_name}"
         title = (parser.title or "").strip()
         if og_title.strip().removesuffix(suffix) != title.removesuffix(suffix):
             errors.append(
@@ -221,9 +240,16 @@ def _check_page(site_dir: Path, path: Path, expected: str | None) -> list[Previe
 
 
 def check_site(
-    site_dir: Path, records: Sequence[Record], site_description: str
+    site_dir: Path,
+    records: Sequence[Record],
+    site_description: str,
+    *,
+    site_name: str | None = None,
 ) -> list[PreviewError]:
-    """site_dir 配下の全ページ（404 を除く）のメタ情報を検査し、問題を全件返す。"""
+    """site_dir 配下の全ページ（404 を除く）のメタ情報を検査し、問題を全件返す。
+
+    site_name を渡すと、各ページの og:site_name がそれと一致することも確かめる。
+    """
     errors: list[PreviewError] = []
     if not site_description.strip():
         errors.append(PreviewError(site_dir, "サイト共通の説明文が空です"))
@@ -233,8 +259,64 @@ def check_site(
     }
     for path in sorted(site_dir.rglob("index.html")):
         try:
-            errors += _check_page(site_dir, path, expected.pop(path, None))
+            errors += _check_page(site_dir, path, expected.pop(path, None), site_name)
         except (OSError, UnicodeDecodeError) as e:
             errors.append(PreviewError(path, f"ページを読み取れません（{e}）"))
     errors += [PreviewError(path, "ログのページがありません") for path in expected]
     return errors
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """既定: 後処理して検査。--check: 検査のみ。問題があれば全件表示して 1、無ければ 0。"""
+    parser = argparse.ArgumentParser(
+        prog="python -m wil.preview", description="リンク展開用メタ情報の後処理と検査"
+    )
+    parser.add_argument("--check", action="store_true", help="書き換えずに検査だけ行う")
+    parser.add_argument("--site-dir", type=Path, default=Path("site"))
+    parser.add_argument("--content-dir", type=Path, default=CONTENT_DIR)
+    parser.add_argument("--config", type=Path, default=Path("zensical.toml"))
+    args = parser.parse_args(None if argv is None else list(argv))
+
+    def fail(path: Path, reason: str) -> int:
+        print(f"{path}: {reason}", file=sys.stderr)
+        return 1
+
+    # 設定から読むのはサイト名と共通説明文だけ（どちらも公開ページに出る値）
+    try:
+        with args.config.open("rb") as f:
+            project = tomllib.load(f).get("project")
+    except OSError as e:
+        return fail(args.config, f"サイト設定を読み取れません（{e.strerror}）")
+    except tomllib.TOMLDecodeError as e:
+        return fail(args.config, f"サイト設定を解釈できません（{e}）")
+    if not isinstance(project, dict):
+        return fail(args.config, "[project] がありません")
+    site_name, site_description = (
+        project.get(k) for k in ("site_name", "site_description")
+    )
+    if not isinstance(site_name, str) or not isinstance(site_description, str):
+        return fail(
+            args.config,
+            "project.site_name と site_description を文字列で設定してください",
+        )
+    # 実行場所や指定が違うと何も検査せずに成功してしまうので、失敗にする
+    for d in (args.site_dir, args.content_dir):
+        if not d.is_dir():
+            return fail(d, "ディレクトリが見つかりません")
+    try:
+        records = load_records(args.content_dir)
+    except RecordsInvalid as e:
+        for err in e.errors:
+            print(err, file=sys.stderr)
+        return 1  # 一部のログだけで後処理・検査をしない
+    errors = []
+    if not args.check:
+        errors += patch_site(args.site_dir, records, site_description)
+    errors += check_site(args.site_dir, records, site_description, site_name=site_name)
+    for e in errors:
+        print(f"{e.path}: {e.reason}", file=sys.stderr)
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

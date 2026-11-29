@@ -13,6 +13,7 @@ from wil.preview import (
     PreviewError,
     check_site,
     describe,
+    main,
     patch_site,
 )
 from wil.records import Record
@@ -450,3 +451,118 @@ def test_check_reports_non_png_image(tmp_path, data):
     [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
     assert path == "logs/2026-11-23/index.html"
     assert "PNG" in reason
+
+
+def test_check_reports_site_name_different_from_config(tmp_path):
+    record = build_site(tmp_path)
+    assert check_site(tmp_path, [record], COMMON, site_name=NAME) == []
+    [(path, reason), _] = reasons(
+        check_site(tmp_path, [record], COMMON, site_name="別の名前"), tmp_path
+    )
+    assert path == "index.html"
+    assert "og:site_name" in reason
+
+
+# main 用: 一時ディレクトリに site / content / zensical.toml をそろえる
+LOG = "---\ntags:\n  - 技術書\n---\n\n本文です\n"
+CONFIG = f'[project]\nsite_name = "{NAME}"\nsite_description = "{COMMON}"\n'
+
+
+def project(tmp_path: Path, **site: dict) -> list[str]:
+    build_site(tmp_path / "site", **site)
+    (tmp_path / "content/logs").mkdir(parents=True)
+    (tmp_path / "content/logs/2026-11-23.md").write_text(LOG, encoding="utf-8")
+    (tmp_path / "zensical.toml").write_text(CONFIG, encoding="utf-8")
+    return [
+        f"--site-dir={tmp_path / 'site'}",
+        f"--content-dir={tmp_path / 'content'}",
+        f"--config={tmp_path / 'zensical.toml'}",
+    ]
+
+
+@pytest.mark.parametrize("check", [[], ["--check"]])
+def test_main_ok_site_exits_0(tmp_path, capsys, check):
+    assert main(project(tmp_path) + check) == 0
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("check", [[], ["--check"]])
+def test_main_prints_every_problem_and_exits_1(tmp_path, capsys, check):
+    args = project(tmp_path, top={"og:image": None}, log={"lang": "en"})
+    record = on(23, "本文です\n")
+    errors = check_site(tmp_path / "site", [record], COMMON)
+    assert len(errors) >= 2
+    assert main(args + check) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        f"{e.path}: {e.reason}" for e in errors
+    ]
+
+
+def test_main_check_does_not_rewrite_html(tmp_path, capsys):
+    args = project(tmp_path, log={"og:description": "最初の段落"})
+    page_path = tmp_path / "site/logs/2026-11-23/index.html"
+    before = page_path.read_bytes()
+    assert main(args + ["--check"]) == 1
+    assert "説明文が期待と一致しません" in capsys.readouterr().err
+    assert page_path.read_bytes() == before
+    # 既定では後処理してから検査するので通る
+    assert main(args) == 0
+    assert page_path.read_bytes() != before
+
+
+def test_main_uses_defaults_relative_to_cwd(tmp_path, monkeypatch):
+    project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert main([]) == 0
+
+
+def test_main_fails_on_invalid_records(tmp_path, capsys):
+    args = project(tmp_path)
+    (tmp_path / "content/logs/2026-02-30.md").write_text(LOG, encoding="utf-8")
+    page_path = tmp_path / "site/logs/2026-11-23/index.html"
+    before = page_path.read_bytes()
+    assert main(args) == 1
+    [line] = capsys.readouterr().err.splitlines()
+    assert line.startswith(f"{tmp_path / 'content/logs/2026-02-30.md'}: ")
+    assert page_path.read_bytes() == before  # 一部のログだけで後処理しない
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        None,
+        "[project\n",
+        "site_name = 1\n",
+        f'[project]\nsite_name = "{NAME}"\n',
+        f'[project]\nsite_name = 1\nsite_description = "{COMMON}"\n',
+    ],
+)
+def test_main_fails_on_bad_config(tmp_path, capsys, config):
+    args = project(tmp_path)
+    path = tmp_path / "zensical.toml"
+    if config is None:
+        path.unlink()
+    else:
+        path.write_text(config, encoding="utf-8")
+    assert main(args) == 1
+    [line] = capsys.readouterr().err.splitlines()
+    assert line.startswith(f"{path}: ")
+
+
+@pytest.mark.parametrize("name", ["site", "content"])
+def test_main_fails_when_directory_is_missing(tmp_path, capsys, name):
+    args = project(tmp_path)
+    (tmp_path / name).rename(tmp_path / f"{name}-moved")
+    assert main(args) == 1
+    [line] = capsys.readouterr().err.splitlines()
+    assert line.startswith(f"{tmp_path / name}: ")
+
+
+def test_main_checks_site_name_from_config(tmp_path, capsys):
+    args = project(tmp_path)
+    config = (tmp_path / "zensical.toml").read_text(encoding="utf-8")
+    (tmp_path / "zensical.toml").write_text(
+        config.replace(NAME, "別の名前"), encoding="utf-8"
+    )
+    assert main(args + ["--check"]) == 1
+    assert "og:site_name が設定と一致しません" in capsys.readouterr().err

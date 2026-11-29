@@ -214,7 +214,8 @@ def patch_site(
 #### PreviewChecker（`wil.preview.check_site` / `main`）
 ```python
 def check_site(
-    site_dir: Path, records: Sequence[Record], site_description: str
+    site_dir: Path, records: Sequence[Record], site_description: str,
+    *, site_name: str | None = None,
 ) -> list[PreviewError]: ...
 
 def main(argv: Sequence[str] | None = None) -> int:
