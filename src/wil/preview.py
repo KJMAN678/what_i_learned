@@ -4,11 +4,24 @@ import html
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import Path
 
 from wil.records import FENCE, HEADING, Record
 
 DESCRIPTION_MAX = 120
+SITE_URL = "https://kjman678.github.io/what_i_learned/"
+# リンク展開に必要なタグ（1.1）
+REQUIRED_TAGS = (
+    "og:title",
+    "og:description",
+    "og:image",
+    "og:url",
+    "og:type",
+    "og:site_name",
+    "og:locale",
+    "twitter:card",
+)
 # 説明文に残ってはならない書式（HTML タグ・バッククォート・強調・リンク記法）
 FORMAT_RESIDUE = re.compile(r"<[A-Za-z/]|`|\*\*|\]\(")
 
@@ -99,4 +112,97 @@ def patch_site(
                 missing = True
         if not missing:
             path.write_text(text, encoding="utf-8")
+    return errors
+
+
+class _Head(HTMLParser):
+    """<html lang>、最初の <title>、<meta property> を集める（値は実体参照を戻した後）。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lang: str | None = None
+        self.title: str | None = None
+        self.meta: dict[str, str] = {}
+        self._in_title = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = dict(attrs)
+        if tag == "html":
+            self.lang = a.get("lang")
+        elif tag == "title" and self.title is None:
+            self.title, self._in_title = "", True  # アイコンの SVG 内の <title> は無視
+        elif tag == "meta" and a.get("property"):
+            self.meta.setdefault(a["property"], a.get("content") or "")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title += data
+
+
+def _check_page(path: Path, expected: str | None) -> list[PreviewError]:
+    """1 ページ分の検査。expected はログページの期待する説明文（ログ以外は None）。"""
+    parser = _Head()
+    parser.feed(path.read_text(encoding="utf-8"))
+    meta = parser.meta
+    errors = [
+        PreviewError(path, f"{name} が無いか空です")
+        for name in REQUIRED_TAGS
+        if not meta.get(name, "").strip()
+    ]
+    for name in ("og:url", "og:image"):
+        value = meta.get(name, "").strip()
+        if value and not value.startswith(SITE_URL):
+            errors.append(
+                PreviewError(path, f"{name} が {SITE_URL} で始まりません: {value}")
+            )
+    site_name, og_title = meta.get("og:site_name", ""), meta.get("og:title", "")
+    if site_name.strip() and og_title.strip():
+        suffix = f" - {site_name}"
+        title = (parser.title or "").strip()
+        if og_title.strip().removesuffix(suffix) != title.removesuffix(suffix):
+            errors.append(
+                PreviewError(
+                    path, f"og:title とタイトルが一致しません: {og_title} / {title}"
+                )
+            )
+    if parser.lang != "ja":
+        errors.append(
+            PreviewError(path, f"文書の言語が日本語ではありません: {parser.lang}")
+        )
+    description = meta.get("og:description", "")
+    if description.strip():
+        if FORMAT_RESIDUE.search(description):
+            errors.append(
+                PreviewError(path, f"説明文に書式が残っています: {description}")
+            )
+        if expected is not None and description != expected:
+            errors.append(
+                PreviewError(
+                    path, f"説明文が期待と一致しません: {description} / {expected}"
+                )
+            )
+    return errors
+
+
+def check_site(
+    site_dir: Path, records: Sequence[Record], site_description: str
+) -> list[PreviewError]:
+    """site_dir 配下の全ページ（404 を除く）のメタ情報を検査し、問題を全件返す。"""
+    errors: list[PreviewError] = []
+    if not site_description.strip():
+        errors.append(PreviewError(site_dir, "サイト共通の説明文が空です"))
+    expected = {
+        site_dir / r.url_path / "index.html": describe(r) or site_description
+        for r in records
+    }
+    for path in sorted(site_dir.rglob("index.html")):
+        try:
+            errors += _check_page(path, expected.pop(path, None))
+        except (OSError, UnicodeDecodeError) as e:
+            errors.append(PreviewError(path, f"ページを読み取れません（{e}）"))
+    errors += [PreviewError(path, "ログのページがありません") for path in expected]
     return errors

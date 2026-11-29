@@ -1,4 +1,5 @@
 import dataclasses
+import html
 from datetime import date
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from wil.preview import (
     DESCRIPTION_MAX,
     FORMAT_RESIDUE,
     PreviewError,
+    check_site,
     describe,
     patch_site,
 )
@@ -216,3 +218,163 @@ def test_patch_reports_missing_tags_and_pages(tmp_path):
     # 欠けたページは途中まで書き換えない。そろったページは他に問題があっても差し替える
     assert p1.read_text(encoding="utf-8") == og_only
     assert p4.read_text(encoding="utf-8") == page("本文")
+
+
+# 検査用: 実出力（1.2 で控えた書式）と同じ形の 1 ページ
+SITE = "https://kjman678.github.io/what_i_learned/"
+NAME = "What I Learned"
+COMMON = "日々の学習で学んだことを、1 日 1 ページで記録している学習ログです。"
+
+
+def full_page(path: str, og_title: str, description: str, **overrides: str) -> str:
+    tags = {
+        "og:type": "website",
+        "og:title": og_title if path else NAME,
+        "og:description": description,
+        "og:image": f"{SITE}assets/images/social/{path.rstrip('/') or 'index'}.png",
+        "og:url": SITE + path,
+        "og:site_name": NAME,
+        "og:locale": "ja_JP",
+        "twitter:card": "summary_large_image",
+        "twitter:description": description,
+    } | overrides
+    lang = tags.pop("lang", "ja")
+    # トップは <title> だけ「サイト名 - サイト名」になる（1.2）
+    head = tags.pop("title", og_title if path else f"{NAME} - {NAME}")
+    metas = "".join(
+        f'<meta property="{k}" content="{v}" />\n'
+        for k, v in tags.items()
+        if v is not None
+    )
+    # アイコンの SVG にも <title> がある（最初の <title> だけが文書のタイトル）
+    return (
+        f'<!doctype html>\n<html lang="{lang}" class="no-js">\n<head>\n'
+        f"<title>{head}</title>\n{metas}</head>\n"
+        "<body><svg><title>icon</title></svg></body></html>\n"
+    )
+
+
+def build_site(tmp_path: Path, top: dict | None = None, log: dict | None = None):
+    record = on(23, "本文です\n")
+    (tmp_path / "index.html").write_text(
+        full_page("", NAME, COMMON, **(top or {})), encoding="utf-8"
+    )
+    write_page(
+        tmp_path,
+        record,
+        full_page(
+            record.url_path, "2026 11 23 - What I Learned", "本文です", **(log or {})
+        ),
+    )
+    (tmp_path / "404.html").write_text("<html><head></head></html>", encoding="utf-8")
+    return record
+
+
+def reasons(errors: list[PreviewError], tmp_path: Path) -> list[tuple[str, str]]:
+    return [(e.path.relative_to(tmp_path).as_posix(), e.reason) for e in errors]
+
+
+def test_check_ok_site_has_no_errors(tmp_path):
+    record = build_site(tmp_path)
+    assert check_site(tmp_path, [record], COMMON) == []
+
+
+@pytest.mark.parametrize("value", [None, "", "  "])
+def test_check_reports_missing_or_empty_tag(tmp_path, value):
+    record = build_site(tmp_path, log={"og:image": value})
+    [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert path == "logs/2026-11-23/index.html"
+    assert "og:image" in reason
+
+
+@pytest.mark.parametrize("name", ["og:url", "og:image"])
+def test_check_reports_relative_url(tmp_path, name):
+    record = build_site(tmp_path, top={name: "/what_i_learned/"})
+    [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert path == "index.html"
+    assert name in reason
+
+
+def test_check_reports_title_mismatch(tmp_path):
+    record = build_site(tmp_path, log={"title": "別のタイトル - What I Learned"})
+    [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert path == "logs/2026-11-23/index.html"
+    assert "タイトル" in reason
+
+
+def test_check_compares_unescaped_title(tmp_path):
+    record = build_site(
+        tmp_path, log={"og:title": "A &amp; B - What I Learned", "title": "A &amp; B"}
+    )
+    assert check_site(tmp_path, [record], COMMON) == []
+
+
+def test_check_reports_non_japanese_lang(tmp_path):
+    record = build_site(tmp_path, top={"lang": "en"})
+    [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert path == "index.html"
+    assert "言語" in reason
+
+
+@pytest.mark.parametrize(
+    "summary",
+    ["**太字**", "`code`", "[a](b)", "&lt;b&gt;x&lt;/b&gt;"],
+)
+def test_check_reports_format_residue_in_summary(tmp_path, summary):
+    record = dataclasses.replace(on(23, "本文\n"), summary=html.unescape(summary))
+    build_site(tmp_path, log={"og:description": summary})
+    [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert path == "logs/2026-11-23/index.html"
+    assert "書式" in reason
+
+
+def test_check_allows_hash_in_description(tmp_path):
+    record = build_site(tmp_path, top={"og:description": "C# を学んだ"})
+    assert check_site(tmp_path, [record], COMMON) == []
+
+
+def test_check_reports_log_description_mismatch(tmp_path):
+    record = build_site(tmp_path, log={"og:description": "最初の段落"})
+    [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert path == "logs/2026-11-23/index.html"
+    assert "説明文" in reason
+
+
+def test_check_compares_unescaped_description(tmp_path):
+    record = on(23, "A & B\n")
+    build_site(tmp_path, log={"og:description": "A &amp; B"})
+    assert check_site(tmp_path, [record], COMMON) == []
+
+
+def test_check_uses_site_description_for_log_without_body(tmp_path):
+    record = on(23, "```\ncode\n```\n")
+    build_site(tmp_path, log={"og:description": COMMON})
+    assert check_site(tmp_path, [record], COMMON) == []
+
+
+def test_check_reports_empty_site_description(tmp_path):
+    record = build_site(tmp_path)
+    errors = check_site(tmp_path, [record], " ")
+    assert any("共通の説明文" in e.reason for e in errors)
+
+
+def test_check_reports_missing_log_page(tmp_path):
+    record = build_site(tmp_path)
+    missing = on(24, "本文\n")
+    [(path, reason)] = reasons(
+        check_site(tmp_path, [record, missing], COMMON), tmp_path
+    )
+    assert path == "logs/2026-11-24/index.html"
+    assert "ページがありません" in reason
+
+
+def test_check_reports_all_problems_of_all_pages(tmp_path):
+    record = build_site(
+        tmp_path,
+        top={"og:url": "/", "lang": "en"},
+        log={"og:site_name": None, "og:description": "**違う**"},
+    )
+    got = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert [p for p, _ in got] == ["index.html"] * 2 + [
+        "logs/2026-11-23/index.html"
+    ] * 3
