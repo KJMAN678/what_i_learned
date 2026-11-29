@@ -140,7 +140,7 @@ sequenceDiagram
 | 3.1 | 全ページに専用画像 | SocialConfig | — | ビルド |
 | 3.2, 3.3 | タイトル・サイト名・日付 | CardLayout | レイアウト `layers` | ビルド |
 | 3.4 | 日本語の描画 | SocialConfig（フォント） | `font_family` | ビルド、手動確認 |
-| 3.5 | 長いタイトルの省略 | CardLayout | `truncate` | ビルド、手動確認 |
+| 3.5 | 長いタイトルの省略 | CardLayout | 文字列スライス＋「…」 | ビルド、手動確認 |
 | 3.6, 3.7 | 比率・容量 | SocialConfig（既定 1200×630）, PreviewChecker | 画像サイズ検査 | 検査 |
 | 3.8 | 生成失敗で公開しない | build.sh（`set -e`） | 終了コード | ビルド |
 | 3.9 | LLM・秘密情報なし | 全体（外部送信はフォント取得のみ） | — | — |
@@ -174,7 +174,7 @@ sequenceDiagram
 既定レイアウト（MIT、著作権表示を保持）を複製し、次を変更する。
 
 - `tags`: `og:description` / `twitter:description` を「`summary` → `description` → `site_description`」の順で決める。`og:site_name`（サイト名）と `og:locale`（`ja_JP`）を追加する
-- `layers`: ページタイトル層に省略（`truncate`、末尾「…」）を適用し、字数は実画像で調整する。サイト名の x 座標をロゴ無しの位置（64）にする。説明文の層は外す（後処理の説明文と食い違わせない）。`logs/YYYY-MM-DD/` のページだけ、下部に日付の層を追加する
+- `layers`: ページタイトル層に省略（14 文字を超えたら先頭 13 文字＋「…」。字数は実画像で調整した値）を適用する。サイト名の x 座標をロゴ無しの位置（64）にする。説明文の層は外す（後処理の説明文と食い違わせない）。`logs/YYYY-MM-DD/` のページだけ、下部に日付の層を追加する
 - 入力は `page` と `config`（公開済みの情報）のみで、ファイルを読まない（4.1、4.2）
 
 ### ロジック

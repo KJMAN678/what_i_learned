@@ -1,6 +1,6 @@
 # Implementation Plan
 
-- [ ] 1. 基盤: サイト設定とカードレイアウト
+- [x] 1. 基盤: サイト設定とカードレイアウト
 - [x] 1.1 サイト設定でソーシャルカードと説明文の自動補完を有効にする
   - サイト共通の説明文（トップページの導入文と同趣旨の 1 文）を設定する
   - ソーシャルカード機能を有効にし、日本語フォント（Noto Sans JP）を指定する。カスタムレイアウトの指定は 1.2 が行い、このタスクでは既定レイアウトのまま動かす
@@ -9,7 +9,7 @@
   - 完了状態: `uv run zensical build --clean --strict` が成功する。`site/logs/2026-11-23/index.html` に `og:title`・`og:image`（`https://kjman678.github.io/what_i_learned/` で始まる絶対 URL）・`og:url` が出力される。`site/assets/images/social/logs/2026-11-23.png` が生成される。トップページの `og:description` が空でない（トップの最初の段落になる）
   - _Requirements: 1.2, 1.5, 2.4, 2.5, 3.1, 3.4, 3.6, 3.9_
 
-- [ ] 1.2 カードレイアウトを作り、出力タグと画像の構成を決める
+- [x] 1.2 カードレイアウトを作り、出力タグと画像の構成を決める
   - 既定レイアウトを著作権表示（MIT）ごと複製し、プロジェクト直下のレイアウト用ディレクトリに置く（公開コンテンツの外）
   - 説明文タグを「summary → description → サイト共通の説明文」の順で決める。サイト名タグと言語（ja_JP）タグを追加する
   - 画像の構成は次の 3 要素とし、説明文の層は外す
@@ -119,3 +119,7 @@
 ## Implementation Notes
 - 1.1: `uv run ruff format --check`（引数なし）は `.kiro/specs/*/design.md` 内のコードブロック 7 件で既存から失敗する。Python の変更確認は `uv run ruff format --check src tests` で行う
 - 1.1: social プラグインはビルド時に fonts.google.com / fonts.googleapis.com / fonts.gstatic.com からフォントを取得し、`.cache/plugin/social/` にキャッシュする
+- 1.2: 実出力の meta 書式は `<meta property="og:xxx" content="..." />`（property→content、二重引用符、「空白＋/>」）。`twitter:*` も `name=` ではなく `property=`。値は `& " < >` が実体参照になるため、比較は `html.unescape` 後に行う。テーマの `<meta name="description" content="...">` は別物で対象外
+- 1.2: タイトル省略は Jinja の `truncate` ではなくスライス（14 文字超で先頭 13 文字＋「…」）。全角 15 文字で右端が枠ぎりぎりだったため 14 文字を上限にした。design.md も同じ記述に更新済み
+- 1.2: meta-descriptions により、summary の無いログの後処理前 `og:description` は最初の段落の抜粋になる（段落が無ければ site_description）。2.3 の一致検査は 2.2 の後処理後を前提にする
+- 1.2: トップは `og:title`=サイト名、`<title>`=「サイト名 - サイト名」。design.md の 1.3 の照合規則（双方から末尾「 - サイト名」を除いて比較）で一致扱い

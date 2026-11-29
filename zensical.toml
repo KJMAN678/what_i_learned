@@ -16,6 +16,8 @@ language = "ja"
 # リンク展開用の og:* / twitter:* と 1200×630 の共有用画像を生成する
 # フォントはビルド時に Google Fonts から取得する（日本語描画のため Noto Sans JP）
 [project.plugins.social]
+# layouts/wil.yml（説明文は summary 優先、og:site_name / og:locale、画像は名前・タイトル・日付）
+cards_layout = "wil"
 cards_layout_options = { font_family = "Noto Sans JP" }
 
 # ログ以外のページの説明文を、見出しより前の最初の段落から補う
