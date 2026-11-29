@@ -39,10 +39,35 @@ tags: [aws]      # 可
 | ログの検証 | `uv run python -m wil.records [パス ...]`（省略時は `content/` 全体） |
 | コミット前検査を全件に実行 | `uv run pre-commit run --all-files` |
 | ビルド（検証込み、`site/` に出力） | `./scripts/build.sh` |
+| リンク展開用メタ情報の検査のみ（`./scripts/build.sh` の後） | `uv run python -m wil.preview --check` |
 
 (WIP) 実装の解説は `docs/implementation.html`。ビルド時に `site/` へコピーされ、https://kjman678.github.io/what_i_learned/implementation.html で公開される。
 
 公開は `main` に push するだけ。GitHub Actions がテスト・ビルドのあと GitHub Pages にデプロイする。途中で失敗した場合、公開内容は前回のまま。
+
+## リンク展開（プレビュー）の確認
+
+ビルド時に、全ページのリンク展開用メタ情報（タイトル・説明文・画像・URL など）と共有用画像を自動で検査する（`./scripts/build.sh` の最後の段）。実際に Discord / Slack でどう表示されるかは、公開後に次の手順で確認する。
+
+### 手順
+
+1. `main` に取り込み、GitHub Actions のデプロイが成功したことを確認する
+2. 次の URL を Discord と Slack にそれぞれ貼る（自分だけのチャンネルや DM でよい）
+   - 最新のログ: `https://kjman678.github.io/what_i_learned/logs/YYYY-MM-DD/`
+   - トップ: `https://kjman678.github.io/what_i_learned/`
+3. 表示を確認する
+   - タイトル: ページのタイトルが出ている
+   - 説明文: `summary`（無ければ本文の冒頭）が出ていて、Markdown の記号が残っていない
+   - 画像: 表示されている。日本語が欠けていない。ログでは日付が入っている。長いタイトルは末尾が「…」で省略されている
+4. 結果を [`.kiro/specs/01-2-preview/manual-check.md`](.kiro/specs/01-2-preview/manual-check.md) に 1 行追記する
+
+### 古い表示が残る場合
+
+Discord と Slack は一度取得した表示をしばらく保持する。修正後に古い表示が出るときは次を試す。
+
+- 末尾にクエリ文字列を付けた別の URL で確認する（例: `.../logs/2026-11-23/?v=2`）。各サービスからは新しい URL として扱われる
+- Slack: 投稿したメッセージのプレビューを消して貼り直す。それでも古い場合は時間をおいて（キャッシュの期限切れ後に）再度貼る
+- Discord: メッセージを削除して再投稿する。古い表示が続く場合は上記のクエリ文字列付き URL を使う
 
 ## オーナーの初回作業
 
