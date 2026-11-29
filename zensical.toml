@@ -1,6 +1,8 @@
 [project]
 site_name = "What I Learned"
 site_url = "https://kjman678.github.io/what_i_learned/"
+# リンク展開の説明文の最終手段（トップの導入文と同趣旨）
+site_description = "日々の学習で学んだことを、1 日 1 ページで記録している学習ログです。"
 docs_dir = "content"
 site_dir = "site"
 # use_directory_urls は既定 true のまま（logs/2026-11-23/ 形式の URL）
@@ -10,3 +12,11 @@ site_dir = "site"
 language = "ja"
 
 [project.plugins.tags]
+
+# リンク展開用の og:* / twitter:* と 1200×630 の共有用画像を生成する
+# フォントはビルド時に Google Fonts から取得する（日本語描画のため Noto Sans JP）
+[project.plugins.social]
+cards_layout_options = { font_family = "Noto Sans JP" }
+
+# ログ以外のページの説明文を、見出しより前の最初の段落から補う
+[project.plugins.meta-descriptions]
