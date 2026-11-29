@@ -10,3 +10,6 @@ uv run python -m wil.records
 
 # 3. ビルド
 uv run zensical build --clean --strict
+
+# 4. 後処理と検査: リンク展開用メタ情報（失敗したら公開しない）
+uv run python -m wil.preview
