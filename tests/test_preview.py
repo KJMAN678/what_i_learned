@@ -51,6 +51,17 @@ def test_summary_is_used_as_is():
     assert describe(make(REAL_LIKE, summary="技術書を読んだ")) == "技術書を読んだ"
 
 
+def test_summary_markdown_is_removed():
+    # summary も公開する説明文なので、本文と同じく書式を除く（2.6）
+    got = describe(make(REAL_LIKE, summary="`uv` の **使い方** を [学んだ](https://x)"))
+    assert got == "uv の 使い方 を 学んだ"
+    assert FORMAT_RESIDUE.search(got) is None
+
+
+def test_summary_of_marks_only_falls_back_to_body():
+    assert describe(make("本文です\n", summary="**")) == "本文です"
+
+
 @pytest.mark.parametrize("summary", [None, "", "   "])
 def test_missing_or_empty_summary_falls_back_to_body(summary):
     assert describe(make("本文です\n", summary=summary)) == "本文です"
@@ -185,9 +196,21 @@ def test_patch_keeps_log_with_summary_unchanged(tmp_path):
     assert path.read_text(encoding="utf-8") == page("技術書を読んだ")
 
 
-def test_patch_keeps_log_without_usable_body(tmp_path):
-    record = on(23, "```\ncode\n```\n")
-    path = write_page(tmp_path, record, page("共通の説明文"))
+def test_patch_cleans_markdown_in_summary(tmp_path):
+    record = on(23, "本文\n", "`uv` を学んだ")
+    path = write_page(tmp_path, record, page("`uv` を学んだ"))  # レイアウトの出力
+    assert patch_site(tmp_path, [record], "共通の説明文") == []
+    assert path.read_text(encoding="utf-8") == page("uv を学んだ")
+
+
+# 空白だけの summary（レイアウトは空白を出す）や frontmatter の description
+# （レイアウトはそれを出す）でも、使える本文が無ければサイト共通の説明文にそろえる
+@pytest.mark.parametrize(
+    ("summary", "shown"), [(None, "共通の説明文"), ("   ", "   "), (None, "補足")]
+)
+def test_patch_writes_site_description_without_usable_body(tmp_path, summary, shown):
+    record = on(23, "```\ncode\n```\n", summary)
+    path = write_page(tmp_path, record, page(shown))
     assert patch_site(tmp_path, [record], "共通の説明文") == []
     assert path.read_text(encoding="utf-8") == page("共通の説明文")
 
@@ -342,9 +365,9 @@ def test_check_reports_non_japanese_lang(tmp_path):
 def test_check_reports_format_residue_in_summary(tmp_path, summary):
     record = dataclasses.replace(on(23, "本文\n"), summary=html.unescape(summary))
     build_site(tmp_path, log={"og:description": summary})
-    [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
-    assert path == "logs/2026-11-23/index.html"
-    assert "書式" in reason
+    got = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert {p for p, _ in got} == {"logs/2026-11-23/index.html"}
+    assert any("書式" in r for _, r in got)
 
 
 def test_check_allows_hash_in_description(tmp_path):
@@ -411,6 +434,22 @@ def test_check_reports_missing_image(tmp_path):
 def test_check_reports_image_url_pointing_to_directory(tmp_path):
     record = build_site(tmp_path, top={"og:image": SITE + "assets/"})
     [(path, reason)] = reasons(check_site(tmp_path, [record], COMMON), tmp_path)
+    assert path == "index.html"
+    assert "画像がありません" in reason
+
+
+def test_check_decodes_percent_encoded_image_url(tmp_path):
+    write_png(tmp_path / "assets/images/social/日本語.png")
+    url = SITE + "assets/images/social/%E6%97%A5%E6%9C%AC%E8%AA%9E.png"
+    record = build_site(tmp_path, top={"og:image": url})
+    assert check_site(tmp_path, [record], COMMON) == []
+
+
+def test_check_rejects_image_outside_site_dir(tmp_path):
+    site = tmp_path / "site"
+    write_png(tmp_path / "outside.png")
+    record = build_site(site, top={"og:image": SITE + "../outside.png"})
+    [(path, reason)] = reasons(check_site(site, [record], COMMON), site)
     assert path == "index.html"
     assert "画像がありません" in reason
 
@@ -508,6 +547,22 @@ def test_main_check_does_not_rewrite_html(tmp_path, capsys):
     # 既定では後処理してから検査するので通る
     assert main(args) == 0
     assert page_path.read_bytes() != before
+
+
+def test_main_handles_summary_markdown_and_frontmatter_description(tmp_path):
+    args = project(tmp_path, log={"og:description": "`uv` を学んだ"})
+    log = '---\ntags:\n  - 技術書\nsummary: "`uv` を学んだ"\n---\n\n本文です\n'
+    (tmp_path / "content/logs/2026-11-23.md").write_text(log, encoding="utf-8")
+    assert main(args) == 0
+    # description を書いた本文の無いログも、共通の説明文にそろえて通る
+    log = "---\ntags:\n  - 技術書\ndescription: 補足\n---\n\n```\nx\n```\n"
+    (tmp_path / "content/logs/2026-11-23.md").write_text(log, encoding="utf-8")
+    page_path = tmp_path / "site/logs/2026-11-23/index.html"
+    page_path.write_text(
+        full_page("logs/2026-11-23/", "2026 11 23 - What I Learned", "補足"),
+        encoding="utf-8",
+    )
+    assert main(args) == 0
 
 
 def test_main_uses_defaults_relative_to_cwd(tmp_path, monkeypatch):

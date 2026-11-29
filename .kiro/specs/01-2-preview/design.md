@@ -184,12 +184,15 @@ sequenceDiagram
 DESCRIPTION_MAX = 120
 
 def describe(record: Record) -> str | None:
-    """summary があればそれ、無ければ本文冒頭から作る。使える本文が無ければ None。"""
+    """summary（書式を除く）があればそれ、無ければ本文冒頭から作る。使える本文が無ければ None。"""
+
+def log_description(record: Record, site_description: str) -> str:
+    """describe(record) or site_description。後処理の書き込み値と検査の期待値を兼ねる。"""
 ```
-- 規則: ① `summary` が空でなければ採用（そのまま。長さは切らない）。② 無ければ `record.body` から、フェンス付きコードブロックを除外し、見出しの `#`、リンク記法（文字列のみ残す）、強調・インラインコードの記号、箇条書きの記号を除去して連結し、空白を 1 つにまとめる。③ 120 文字を超えたら 120 文字で切って「…」を付ける（合計 121 文字）。④ 空なら `None`（呼び出し側が `site_description` を使う）
+- 規則: ① `summary` からインラインの書式（コード・リンク・HTML タグ・強調）を除き、空でなければ採用（長さは切らない）。② 無ければ `record.body` から、フェンス付きコードブロックを除外し、見出しの `#`、リンク記法（文字列のみ残す）、強調・インラインコードの記号、箇条書きの記号を除去して連結し、空白を 1 つにまとめる。③ 120 文字を超えたら 120 文字で切って「…」を付ける（合計 121 文字）。④ 空なら `None`（呼び出し側が `site_description` を使う）
 - Preconditions: `record` は `wil.records` が検証済み
-- Postconditions: 本文由来の戻り値に HTML タグ、`` ` ``、`**`、`](` を含まない。`summary` は書き手の文字列をそのまま使い、書式が残っていれば PreviewChecker が報告する
-- `summary` が無い場合と空文字列の場合は同じ扱い（本文から作る）
+- Postconditions: 戻り値（`summary` 由来を含む）に HTML タグ、`` ` ``、`**`、`](` を含まない
+- `summary` が無い場合・空文字列・空白だけ・書式を除くと空になる場合は同じ扱い（本文から作る）
 - Invariants: 純粋関数。ファイル・時刻に依存しない
 
 ### 後処理・検査
@@ -204,10 +207,10 @@ class PreviewError:
 def patch_site(
     site_dir: Path, records: Sequence[Record], site_description: str
 ) -> list[PreviewError]:
-    """summary の無いログの og:description / twitter:description を describe の結果に差し替える。"""
+    """全ログの og:description / twitter:description を log_description の値に差し替える。"""
 ```
 - Trigger: `zensical build` の後、`main` から呼ぶ
-- 対象: `summary` の無いログの `site/logs/<YYYY-MM-DD>/index.html` のみ。`describe` が `None` の場合は差し替えず、検査が `site_description` と一致することを確認する
+- 対象: 全ログの `site/logs/<YYYY-MM-DD>/index.html`。レイアウトの出力（`summary` の書式、frontmatter の `description`）に左右されないよう、常に `log_description` の値で上書きする。CardLayout は空白だけの `summary` を無しとして扱う（social プラグインは値が空白だけのタグを出力しないため）
 - 出力: 2 つのタグの `content` を `html.escape` した値で置換。タグが見つからなければ `PreviewError`
 - Idempotency: 同じ値への置換のみで、再実行しても結果が変わらない
 
@@ -228,8 +231,8 @@ def main(argv: Sequence[str] | None = None) -> int:
   - `og:title`, `og:description`, `og:image`, `og:url`, `og:type`, `og:site_name`, `og:locale`, `twitter:card` が存在し空でない（1.1）
   - `og:url` と `og:image` が `https://kjman678.github.io/what_i_learned/` で始まる（1.2）
   - `og:title` と `<title>` の文字列が、どちらも末尾の「 - {site_name}」を除いた上で一致（1.3）。トップページは `og:title` がサイト名のみ、`<title>` が「サイト名 - サイト名」になるため、除去後に比べる。`<html lang="ja"`（1.4）
-  - `og:image` が指す `site/` 内のファイルが存在し、8MB 未満（3.7、5.1）。PNG の幅・高さ（IHDR）が 1200×630（3.6）
-  - 全ページの `og:description` に、HTML タグ（`<` の直後が英字か `/`）、`` ` ``、`**`、`](` が残っていない（2.6）。`summary` 由来でも対象とし、違反は書き手が `summary` を直す。`#` は「C#」などを誤検出するため対象外
+  - `og:image` が指す `site/` 内のファイル（URL はパーセントエンコードを戻して解決。`site/` の外を指すものは無いものとする）が存在し、8MB 未満（3.7、5.1）。PNG の幅・高さ（IHDR）が 1200×630（3.6）
+  - 全ページの `og:description` に、HTML タグ（`<` の直後が英字か `/`）、`` ` ``、`**`、`](` が残っていない（2.6）。ログは後処理で書式を除いた値になる。`#` は「C#」などを誤検出するため対象外
   - ログページは `og:description` が `describe(record)`（`None` なら `site_description`）と一致（2.1–2.4）
 - 複数の問題は全件まとめて `path: reason` で表示（5.3）。すべて通れば 0 で終了（5.4）
 
@@ -248,7 +251,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 ### Unit Tests（`tests/test_preview.py`）
 - `describe`: `summary` 優先、`summary` 無しで見出し・箇条書き・リンク・強調・コードブロックを含む本文（実在ログ `2026-11-23.md` 相当）から 120 文字以内・記号なしで作る、121 文字以上で「…」、空の本文で `None`（2.1–2.4、2.6）
-- `patch_site`: `summary` 無しログの 2 タグが差し替わる、`summary` 有りは変更されない、再実行で変化しない、タグ欠落でエラー（2.2）
+- `patch_site`: 2 タグが `log_description` の値に差し替わる（`summary` の書式除去、本文が無ければ `site_description`）、再実行で変化しない、タグ欠落でエラー（2.2）
 - `check_site`: 正常な最小サイトで空、`og:image` 欠落・相対 URL・存在しない画像・サイズ超過・タイトル不一致・`lang` 違い・説明文に記号残り・複数ページの問題を全件報告（1.1–1.4、2.6、3.6、3.7、5.1–5.3）
 - `main`: 問題があれば 1、無ければ 0、`--check` は書き換えない（5.4、5.5）
 

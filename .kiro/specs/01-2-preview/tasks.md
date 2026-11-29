@@ -130,3 +130,4 @@
 - 2.5: `main` は設定の site_name を `check_site(..., site_name=)` に渡し、各ページの og:site_name と照合する（タイトルの「 - サイト名」除去はページの og:site_name を使う）。design.md のシグネチャも更新済み
 - 2.5: `--check` は後処理後の出力に使う。zensical build 直後に `--check` だけを実行すると、summary の無いログは説明文の一致検査で失敗する。build.sh は既定モードを呼ぶ
 - 2.5: 既知の抜け穴: `--content-dir` に logs/ の無いディレクトリを渡すと記録が 0 件になり、ログ説明文の一致検査が効かない（既定の content では起きない）
+- レビュー対応（2026-11-29）: `summary` の書式も `describe` で除き、`patch_site` は全ログを `log_description`（`describe(r) or site_description`）で上書きする。check_site の期待値も同じ関数。レイアウトは空白だけの summary を無しとして扱う（social プラグインは空白だけの値のタグを出さず、後処理でタグが見つからなくなるため）。`_check_image` は URL のパーセントエンコードを戻し、site_dir の外を指す画像は無いものとして扱う

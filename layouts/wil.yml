@@ -151,11 +151,12 @@ definitions:
       {{ config.site_name }}
     {%- endif -%}
 
-  # Page description（summary → description → site_description。空の summary は無しと同じ扱い）
+  # Page description（summary → description → site_description）
+  # ログはビルド後に wil.preview が書式を除いた値で上書きする
   - &page_description >-
     {%- if layout.description -%}
       {{ layout.description }}
-    {%- elif page.meta.get("summary") -%}
+    {%- elif page.meta.get("summary") and page.meta.get("summary") | trim -%}
       {{ page.meta.get("summary") | x }}
     {%- elif page.meta.get("description") -%}
       {{ page.meta.get("description") | x }}

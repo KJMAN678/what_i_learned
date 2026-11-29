@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from wil.records import (
     CONTENT_DIR,
@@ -65,10 +66,23 @@ class PreviewError:
     reason: str
 
 
+def _strip_inline(text: str) -> str:
+    """インラインの書式（コード・リンク・HTML タグ・強調）を除き、空白をまとめる。"""
+    # インラインコードの中身は残す。< はタグとして消されないよう直後に空白を入れる
+    text = _CODE.sub(lambda m: _TAG_START.sub("< ", m[2]), text)
+    while (linked := _LINK.sub(r"\1", text)) != text:  # 画像を囲むリンクに対応
+        text = linked
+    text = _INLINE_MARKS.sub("", _TAG.sub("", text))
+    # ここまでで残ったタグの開始やリンク記法は、空白を入れて書式に見えなくする
+    text = _TAG_START.sub("< ", text).replace("](", "] (")
+    return " ".join(text.split())
+
+
 def describe(record: Record) -> str | None:
-    """summary があればそれ、無ければ本文冒頭から作る。使える本文が無ければ None。"""
-    if record.summary and record.summary.strip():
-        return record.summary
+    """summary（書式を除く）があればそれ、無ければ本文冒頭から作る。使える本文が無ければ None。"""
+    summary = _strip_inline(record.summary or "")
+    if summary:
+        return summary
     lines: list[str] = []
     fence = ""  # 開いているフェンスの記号列。空なら外側（wil.records と同じ規則）
     for line in record.body.splitlines():
@@ -84,15 +98,7 @@ def describe(record: Record) -> str | None:
         rest = _LINE_MARKS.sub("", line, count=1)
         h = HEADING.fullmatch(rest)
         lines.append((h[2] or "") if h else rest)
-    text = " ".join(lines)
-    # インラインコードの中身は残す。< はタグとして消されないよう直後に空白を入れる
-    text = _CODE.sub(lambda m: _TAG_START.sub("< ", m[2]), text)
-    while (linked := _LINK.sub(r"\1", text)) != text:  # 画像を囲むリンクに対応
-        text = linked
-    text = _INLINE_MARKS.sub("", _TAG.sub("", text))
-    # ここまでで残ったタグの開始やリンク記法は、空白を入れて書式に見えなくする
-    text = _TAG_START.sub("< ", text).replace("](", "] (")
-    text = " ".join(text.split())
+    text = _strip_inline(" ".join(lines))
     if not text:
         return None
     if len(text) > DESCRIPTION_MAX:
@@ -100,17 +106,22 @@ def describe(record: Record) -> str | None:
     return text
 
 
+def log_description(record: Record, site_description: str) -> str:
+    """ログページの説明文。後処理で書き込み、検査で期待値として使う唯一の規則。"""
+    return describe(record) or site_description
+
+
 def patch_site(
     site_dir: Path, records: Sequence[Record], site_description: str
 ) -> list[PreviewError]:
-    """summary の無いログの og:description / twitter:description を describe の結果に差し替える。"""
+    """全ログの og:description / twitter:description を log_description に差し替える。
+
+    レイアウトの出力（summary の書式・空白だけの summary・frontmatter の description）に
+    左右されないよう、ログは常に同じ規則の値で上書きする。
+    """
     errors: list[PreviewError] = []
     for record in records:
-        if record.summary and record.summary.strip():
-            continue  # レイアウトが summary を出力済み
-        description = describe(record)
-        if description is None:
-            continue  # site_description のまま（check_site が確認する）
+        description = log_description(record, site_description)
         path = site_dir / record.url_path / "index.html"
         try:
             text = path.read_text(encoding="utf-8")
@@ -159,9 +170,10 @@ class _Head(HTMLParser):
 
 def _check_image(site_dir: Path, url: str) -> list[str]:
     """og:image が指す site_dir 内の PNG を検査し、問題の理由を返す（3.6、3.7、5.1）。"""
-    rel = url.removeprefix(SITE_URL)
+    rel = unquote(urlsplit(url.removeprefix(SITE_URL)).path)
     image = site_dir / rel
-    if not image.is_file():
+    # site_dir の外（../ や / 始まり）は公開されないので、無いのと同じ扱いにする
+    if not image.resolve().is_relative_to(site_dir.resolve()) or not image.is_file():
         return [f"og:image の画像がありません: {rel}"]
     try:
         size = image.stat().st_size
@@ -254,7 +266,7 @@ def check_site(
     if not site_description.strip():
         errors.append(PreviewError(site_dir, "サイト共通の説明文が空です"))
     expected = {
-        site_dir / r.url_path / "index.html": describe(r) or site_description
+        site_dir / r.url_path / "index.html": log_description(r, site_description)
         for r in records
     }
     for path in sorted(site_dir.rglob("index.html")):
